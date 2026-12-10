@@ -9,12 +9,12 @@ assignees: ''
 ## Before reporting
 
 - [ ] I searched existing issues for this problem.
-- [ ] I checked the README requirements and known limitations.
+- [ ] I checked the [requirements](https://github.com/nghiant03/jove.nvim/blob/main/README.md#requirements) and limitations for my setup.
 - [ ] I ran `:checkhealth jove`.
 
 ## What happened?
 
-Describe the problem and any error messages.
+Describe what happened and paste any error messages exactly as they appeared.
 
 ## Expected behavior
 

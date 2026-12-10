@@ -9,7 +9,7 @@ assignees: ''
 ## Before requesting
 
 - [ ] I searched existing issues for similar requests.
-- [ ] I checked the README for existing features and known limitations.
+- [ ] I checked the [feature list](https://github.com/nghiant03/jove.nvim/blob/main/README.md#features) and its limitations.
 
 ## Problem or use case
 
@@ -18,5 +18,5 @@ missing today. Include a concrete example using synthetic data if helpful.
 
 ## Proposed behavior
 
-Describe how the feature should work from a user's perspective. If applicable,
-include example commands, configuration, or expected output.
+What would you do, and what should Jove do in response? Include example
+commands, configuration, or expected output if they help explain the request.
