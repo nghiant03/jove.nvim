@@ -32,16 +32,21 @@ T["check"]["runs headless without error and emits a jove section"] = function()
   MiniTest.expect.equality(#calls.ok >= 3, true)
 end
 
-T["check"]["reports snacks.image as INFO only, never WARN/ERROR"] = function()
+T["check"]["reports image backend availability without WARN or ERROR"] = function()
   local calls = capture_health(function()
     health.check()
   end)
-  for _, msg in ipairs(calls.info) do
-    if msg:find("snacks.image", 1, true) then
+  for _, msg in ipairs(calls.ok) do
+    if msg:find("vim.ui.img", 1, true) then
       return
     end
   end
-  error("no snacks.image info line emitted")
+  for _, msg in ipairs(calls.info) do
+    if msg:find("vim.ui.img", 1, true) then
+      return
+    end
+  end
+  error("no native image status emitted")
 end
 
 T["check_import_result"] = MiniTest.new_set()

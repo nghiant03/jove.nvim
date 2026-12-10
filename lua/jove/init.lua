@@ -3,7 +3,7 @@ local M = {}
 ---@class jove.Config.Output  Output rendering options.
 ---@field max_lines integer                 Max rendered lines per output block.
 ---@field max_bytes integer                 Per-cell payload cap in bytes (default 1 MiB); streamed tails beyond it are dropped and a truncation marker is shown/persisted.
----@field images boolean                    Render images (via snacks.image) when available.
+---@field images boolean                    Render PNG images when native vim.ui.img support is available.
 ---@field image_max_width integer|nil       Cap rendered image width in terminal cells; nil disables. Aspect ratio is preserved and images smaller than the cap keep their natural size.
 ---@field image_max_height integer|nil      Cap rendered image height in terminal cells; nil disables.
 ---@field header boolean                    Draw the Output block's `┌─ Out[n] ─┐` top frame below each cell; false renders just content with the guide rail, no Output frame.
@@ -253,6 +253,15 @@ function M.setup(opts)
       "jove.nvim"
     )
     opts.keymap = nil
+  end
+
+  if type(opts.output) == "table" and opts.output.image_backend ~= nil then
+    vim.notify_once(
+      "jove: output.image_backend is deprecated and ignored. Remove it from setup(); "
+        .. "Snacks image support has been removed. Inline PNG images now use vim.ui.img.",
+      vim.log.levels.WARN
+    )
+    opts.output.image_backend = nil
   end
 
   warn_unknown_opts(opts)

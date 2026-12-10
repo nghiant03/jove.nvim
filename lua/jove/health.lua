@@ -110,11 +110,14 @@ function M.check()
     )
   end
 
-  local ok_snacks, snacks = pcall(require, "snacks")
-  if ok_snacks and type(snacks) == "table" and snacks.image ~= nil then
-    h.info("snacks.image detected (optional inline image outputs)")
+  local image = require("jove.ui.image")
+  local native = image.native_available()
+  if native and image.native_supported() then
+    h.ok("vim.ui.img detected (native PNG inline image outputs)")
+  elseif native then
+    h.info("vim.ui.img detected, but Kitty graphics support was not confirmed")
   else
-    h.info("snacks.image not detected (optional inline image outputs)")
+    h.info("Inline PNG images require vim.ui.img (Neovim 0.13+)")
   end
 
   local webview_mod = require("jove.webview")

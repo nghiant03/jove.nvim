@@ -1,14 +1,94 @@
--- Optional snacks.image integration for inline image outputs.
+local native = require("jove.ui.image.native")
 
 local M = {}
 
-local MIME_EXT = { ["image/png"] = "png", ["image/jpeg"] = "jpg" }
+-- Retry temporarily ambiguous placements once the split closes.
+local split_cells = {}
 
 ---@type table<integer, table<string, table<string, table>>>
 local placed = {}
 
-local notified = false
+---@type table<integer, table<table, boolean>>
+local native_failed = {}
+
 local group = nil
+local refresh_pending = false
+
+local function native_failure(buf, cell_hash, handle, reason)
+  if reason ~= "multiple_windows" then
+    native_failed[buf] = native_failed[buf] or setmetatable({}, { __mode = "k" })
+    native_failed[buf][handle.chunk] = true
+  end
+  local for_cell = placed[buf] and placed[buf][cell_hash]
+  if for_cell then
+    for key, value in pairs(for_cell) do
+      if value == handle then
+        for_cell[key] = nil
+        break
+      end
+    end
+  end
+  handle:close()
+  if handle.buffer_lines and handle.actual_lnum and vim.api.nvim_buf_is_valid(buf) then
+    local row = handle.actual_lnum
+    local delta = handle.height - 1
+    pcall(vim.api.nvim_buf_set_lines, buf, row - 1, row + delta, false, {
+      handle.fallback,
+    })
+    if for_cell then
+      for _, other in pairs(for_cell) do
+        if other.native and other.actual_lnum and other.actual_lnum > row then
+          other.actual_lnum = other.actual_lnum - delta
+        end
+      end
+    end
+    M.schedule_refresh()
+    return
+  end
+  vim.schedule(function()
+    if vim.api.nvim_buf_is_valid(buf) then
+      require("jove.output").refresh_cell(buf, cell_hash)
+    end
+  end)
+end
+
+local function refresh()
+  refresh_pending = false
+  for buf, cells in pairs(split_cells) do
+    if #vim.fn.win_findbuf(buf) == 1 then
+      split_cells[buf] = nil
+      for hash in pairs(cells) do
+        require("jove.output").refresh_cell(buf, hash)
+      end
+    end
+  end
+  local targets = {}
+  for buf, for_buf in pairs(placed) do
+    if vim.api.nvim_buf_is_valid(buf) then
+      for cell_hash, for_cell in pairs(for_buf) do
+        for _, handle in pairs(for_cell) do
+          if type(handle) == "table" and handle.native then
+            targets[#targets + 1] = { buf = buf, cell_hash = cell_hash, handle = handle }
+          end
+        end
+      end
+    end
+  end
+  for _, target in ipairs(targets) do
+    local result = native.refresh(target.handle)
+    if result == false or type(result) == "string" then
+      native_failure(target.buf, target.cell_hash, target.handle, result)
+    end
+  end
+end
+
+function M.schedule_refresh()
+  if refresh_pending then
+    return
+  end
+  refresh_pending = true
+  vim.schedule(refresh)
+end
 
 local function ensure_wipeout_cleanup()
   if group then
@@ -22,23 +102,36 @@ local function ensure_wipeout_cleanup()
       M.clear(ev.buf)
     end,
   })
+  vim.api.nvim_create_autocmd({
+    "BufWinEnter",
+    "BufWinLeave",
+    "TextChanged",
+    "TextChangedI",
+    "TabEnter",
+    "VimResized",
+    "WinClosed",
+    "WinEnter",
+    "WinResized",
+    "WinScrolled",
+  }, {
+    group = group,
+    callback = M.schedule_refresh,
+  })
 end
 
--- Require "snacks" first so a lazy plugin manager loads the plugin before
--- the "snacks.image" submodule becomes requireable.
----@return table? snacks
-local function load()
-  pcall(require, "snacks")
-  local ok, snacks = pcall(require, "snacks.image")
-  if ok and type(snacks) == "table" then
-    return snacks
-  end
-  return nil
+---@return table?
+function M.native_available()
+  return native.available()
+end
+
+---@return boolean
+function M.native_supported()
+  return native.supported()
 end
 
 ---@return boolean
 function M.available()
-  return load() ~= nil
+  return native.supported()
 end
 
 ---@return boolean
@@ -50,75 +143,72 @@ function M.enabled()
   return M.available()
 end
 
-function M.notify_missing()
-  if notified then
-    return
-  end
-  notified = true
-  vim.notify("snacks.image enables inline image outputs", vim.log.levels.INFO)
-end
-
----@param chunk table  { mime = <str>, data = <base64 str> }
----@return string? path
-function M.decode(chunk)
+---@param chunk table
+---@return string?
+local function image_bytes(chunk)
   if type(chunk) ~= "table" or type(chunk.data) ~= "string" then
     return nil
   end
-  -- Memoized on the chunk itself so re-renders reuse the decoded file
-  -- instead of decoding base64 and hitting the cache directory again.
-  if chunk.image_path and vim.fn.filereadable(chunk.image_path) == 1 then
-    return chunk.image_path
+  if type(chunk.image_bytes) == "string" then
+    return chunk.image_bytes
   end
   local ok, decoded = pcall(vim.base64.decode, chunk.data)
   if not ok or type(decoded) ~= "string" then
     return nil
   end
-  local dir = vim.fs.joinpath(vim.fn.stdpath("cache"), "jove-images")
-  vim.fn.mkdir(dir, "p")
-  local path =
-    vim.fs.joinpath(dir, ("%s.%s"):format(vim.fn.sha256(chunk.data), MIME_EXT[chunk.mime] or "bin"))
-  local fd = vim.uv.fs_open(path, "w", 384) -- 0600
-  if not fd then
-    return nil
+  chunk.image_bytes = decoded
+  return decoded
+end
+
+---@param handle table
+---@param anchor_lnum integer
+---@param virt_row integer
+---@param anchor_offset integer
+function M.layout_virtual(handle, anchor_lnum, virt_row, anchor_offset)
+  if handle.native then
+    native.layout_virtual(handle, anchor_lnum, virt_row, anchor_offset)
   end
-  local written = vim.uv.fs_write(fd, decoded, 0)
-  vim.uv.fs_close(fd)
-  if written ~= #decoded then
-    pcall(vim.uv.fs_unlink, path)
-    return nil
-  end
-  chunk.image_path = path
-  return path
 end
 
 ---@param buf integer
----@param row integer  1-based buffer line the image anchors at
----@param path string
----@param col integer?  0-based column the grid is padded to (blank anchors only)
----@return table? placement  snacks placement handle on success
-local function place(buf, row, path, col)
-  local snacks = load()
-  if not snacks then
-    return nil
+---@param for_cell table<string, table>
+---@param handle table
+---@param row integer
+---@return boolean
+local function reserve_buffer_rows(buf, for_cell, handle, row)
+  if row < 1 or row > vim.api.nvim_buf_line_count(buf) then
+    return false
   end
-  if type(snacks.supports) == "function" and not snacks.supports(path) then
-    return nil
+  local blank = {}
+  for _ = 1, handle.height do
+    blank[#blank + 1] = ""
   end
-  local placement = snacks.placement
-  if type(placement) ~= "table" or type(placement.new) ~= "function" then
-    return nil
+  local ok = pcall(vim.api.nvim_buf_set_lines, buf, row - 1, row, false, blank)
+  if ok then
+    for _, other in pairs(for_cell) do
+      if other.native and other.actual_lnum and other.actual_lnum > row then
+        other.actual_lnum = other.actual_lnum + handle.height - 1
+      end
+    end
+    native.layout_buffer(handle, row)
   end
-  local cfg = require("jove").config
-  local opts = { pos = { row, col or 0 }, inline = true }
-  if cfg.output and type(cfg.output.image_max_width) == "number" then
-    opts.max_width = cfg.output.image_max_width
+  return ok
+end
+
+---@param buf integer
+---@param opts table
+---@return integer?
+local function native_window(buf, opts)
+  if
+    opts.win
+    and vim.api.nvim_win_is_valid(opts.win)
+    and vim.api.nvim_win_get_buf(opts.win) == buf
+  then
+    return opts.win
   end
-  if cfg.output and type(cfg.output.image_max_height) == "number" then
-    opts.max_height = cfg.output.image_max_height
-  end
-  local ok2, handle = pcall(placement.new, buf, path, opts)
-  if ok2 then
-    return handle
+  local wins = vim.fn.win_findbuf(buf)
+  if #wins == 1 then
+    return wins[1]
   end
   return nil
 end
@@ -126,8 +216,8 @@ end
 ---@param buf integer        Target buffer (cell buffer or output float).
 ---@param cell_hash string   Identity used for placement bookkeeping.
 ---@param image_chunks table List of { chunk = <image chunk>, index = <int>, row = <int>?, col = <int>? };
----@param opts table?        { base_row = <int, 1-based buffer row for index 0; default 1> }
----@return table<integer, boolean> placed  set of `index` values that got a live placement
+---@param opts table?        { base_row = <int, 1-based buffer row for index 0; default 1>, buffer_lines = <boolean> }
+---@return table<integer, table> placed  placement handles by output index
 function M.render(buf, cell_hash, image_chunks, opts)
   ensure_wipeout_cleanup()
   local placed_idx = {}
@@ -139,40 +229,69 @@ function M.render(buf, cell_hash, image_chunks, opts)
   if not (cfg.output and cfg.output.images) then
     return placed_idx
   end
-  if not M.available() then
-    M.notify_missing()
+
+  local chunks = image_chunks or {}
+  if not native.supported() then
     return placed_idx
   end
-
+  if not opts.buffer_lines and #vim.fn.win_findbuf(buf) > 1 then
+    split_cells[buf] = split_cells[buf] or {}
+    split_cells[buf][cell_hash] = true
+    return placed_idx
+  end
   local base_row = opts.base_row or 1
+  local win = native_window(buf, opts)
   local for_buf = placed[buf] or {}
   local for_cell = for_buf[cell_hash] or {}
-  local chunks = image_chunks or {}
   for i = #chunks, 1, -1 do
     local entry = chunks[i]
-    local path = M.decode(entry.chunk)
-    if path then
-      local key = ("%d:%s"):format(entry.index, path)
-      if for_cell[key] then
-        placed_idx[entry.index] = true
-      else
-        local row = entry.row or (base_row + entry.index)
-        local handle = place(buf, row, path, entry.col)
-        if handle then
-          for_cell[key] = handle
-          placed_idx[entry.index] = true
+    local row = entry.row or (base_row + entry.index)
+    local key = ("%d:%s"):format(entry.index, entry.chunk.data or "")
+    ---@type table?
+    local handle = for_cell[key]
+    if
+      not handle
+      and entry.chunk.mime == "image/png"
+      and not (native_failed[buf] and native_failed[buf][entry.chunk])
+    then
+      local data = image_bytes(entry.chunk)
+      handle = data and native.new(buf, entry.col, data, cfg.output, win) or nil
+      if handle then
+        handle.chunk = entry.chunk
+        handle.fallback = type(entry.chunk.fallback) == "string"
+            and entry.chunk.fallback:match("^[^\n]*")
+          or ("[image: %s]"):format(entry.chunk.mime)
+        if not opts.buffer_lines then
+          handle.win = nil
+        end
+        handle.buffer_lines = opts.buffer_lines == true
+        if opts.buffer_lines and not reserve_buffer_rows(buf, for_cell, handle, row) then
+          handle = nil
         end
       end
+      if handle then
+        for_cell[key] = handle
+      end
+    end
+    if handle then
+      placed_idx[entry.index] = handle
     end
   end
   placed[buf] = for_buf
   for_buf[cell_hash] = for_cell
+  M.schedule_refresh()
   return placed_idx
 end
 
 ---@param buf integer
 ---@param cell_hash string?
 function M.clear(buf, cell_hash)
+  if cell_hash and split_cells[buf] then
+    split_cells[buf][cell_hash] = nil
+  elseif not cell_hash then
+    split_cells[buf] = nil
+    native_failed[buf] = nil
+  end
   local for_buf = placed[buf]
   if not for_buf then
     return
@@ -194,6 +313,7 @@ function M.clear(buf, cell_hash)
       close_cell(for_cell)
     end
     placed[buf] = nil
+    native_failed[buf] = nil
   end
 end
 

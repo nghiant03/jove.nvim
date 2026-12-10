@@ -16,10 +16,12 @@ function impl.cell_pixels()
     local sysname = vim.uv.os_uname().sysname
     local TIOCGWINSZ = sysname == "Darwin" and 0x40087468 or 0x5413
     local ok2, w, h = pcall(function()
-      ffi.cdef([[
-        struct jove_winsize { unsigned short row, col, xpixel, ypixel; };
-        int ioctl(int, int, ...);
-      ]])
+      if not pcall(ffi.typeof, "struct jove_winsize") then
+        ffi.cdef([[
+          struct jove_winsize { unsigned short row, col, xpixel, ypixel; };
+          int ioctl(int, int, ...);
+        ]])
+      end
       local sz = ffi.new("struct jove_winsize")
       if ffi.C.ioctl(1, TIOCGWINSZ, sz) ~= 0 or sz.col == 0 or sz.row == 0 then
         return nil, nil
@@ -38,10 +40,10 @@ end
 
 ---@return boolean
 function impl.terminal_supports_kitty()
-  local ok, snacks = pcall(require, "snacks.image")
-  if ok and type(snacks) == "table" and type(snacks.supports_terminal) == "function" then
-    local ok2, supported = pcall(snacks.supports_terminal)
-    if ok2 then
+  local native = vim.ui.img
+  if type(native) == "table" and type(native._supported) == "function" then
+    local ok, supported = pcall(native._supported, { timeout = 250 })
+    if ok then
       return supported and true or false
     end
   end

@@ -120,7 +120,12 @@ function M.open(buf, lnum)
   end
 
   if #images > 0 then
-    pcall(require("jove.ui.image").render, fbuf, c.hash, images, { base_row = 0 })
+    require("jove.ui.image").render(
+      fbuf,
+      c.hash,
+      images,
+      { base_row = 0, buffer_lines = true, win = win }
+    )
   end
   return win
 end

@@ -161,6 +161,34 @@ T["setup"]["output.image_max_width/height: optional numbers"] = function()
   MiniTest.expect.equality(jove.config.output.image_max_height, 10)
 end
 
+T["setup"]["output.image_backend: warns and ignores legacy settings"] = function()
+  MiniTest.expect.equality(defaults.output.image_backend, nil)
+  local notes = {}
+  local orig = vim.notify_once
+  vim.notify_once = function(msg, level)
+    notes[#notes + 1] = { msg = msg, level = level }
+  end
+  local ok, err = pcall(function()
+    for _, backend in ipairs({ "auto", "native", "snacks", false }) do
+      local opts = { output = { image_backend = backend, images = false } }
+      jove.setup(opts)
+      MiniTest.expect.equality(opts.output.image_backend, backend)
+      MiniTest.expect.equality(jove.config.output.image_backend, nil)
+      MiniTest.expect.equality(jove.config.output.images, false)
+    end
+  end)
+  vim.notify_once = orig
+  assert(ok, err)
+  MiniTest.expect.equality(#notes, 4)
+  for _, note in ipairs(notes) do
+    MiniTest.expect.equality(note.level, vim.log.levels.WARN)
+    MiniTest.expect.equality(
+      note.msg:find("Snacks image support has been removed", 1, true) ~= nil,
+      true
+    )
+  end
+end
+
 T["setup"]["ui.border_hl: accepts string or table; rejects other types"] = function()
   jove.setup({ ui = { border_hl = "MyBorder" } })
   MiniTest.expect.equality(jove.config.ui.border_hl, "MyBorder")

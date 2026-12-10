@@ -19,9 +19,6 @@ end
 local T = MiniTest.new_set({
   hooks = {
     pre_case = default_output,
-    post_case = function()
-      package.loaded["snacks.image"] = nil
-    end,
   },
 })
 
@@ -72,12 +69,6 @@ end
 ---@return boolean
 local function starts_with(s, prefix)
   return s:sub(1, #prefix) == prefix
-end
-
----@param suffix string
----@return boolean
-local function ends_with(s, suffix)
-  return s:sub(-#suffix) == suffix
 end
 
 ---@param virt_lines table
@@ -262,263 +253,6 @@ T["push"]["renders a text placeholder for image chunks"] = function()
   local t = texts(ext.virt_lines)
   MiniTest.expect.equality(#t, 3)
   expect_truthy(starts_with(t[2], "▎ [image:"))
-  release_buffer(buf)
-end
-
----@param supported boolean?  Value returned by the stub's supports(); default true
-local function stub_snacks(supported)
-  local calls, closed = {}, {}
-  package.loaded["snacks.image"] = {
-    supports = function()
-      return supported ~= false
-    end,
-    placement = {
-      new = function(b, src, opts)
-        calls[#calls + 1] = { buf = b, src = src, opts = opts }
-        local handle = {}
-        function handle.close(self)
-          closed[#closed + 1] = self
-        end
-        return handle
-      end,
-    },
-  }
-  return calls, closed
-end
-
-T["images"] = MiniTest.new_set()
-
-T["images"]["places chunks via snacks.image.placement anchored at the cell end"] = function()
-  local calls = stub_snacks()
-  local buf = make_buffer({ "# %% a", "import matplotlib", "plt.plot()" })
-  local hash = cell_hash(buf)
-  local end_lnum = cell.all(buf)[1].end_lnum
-  local data =
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
-
-  output.push(buf, hash, { kind = "display_data", mime = { ["image/png"] = data } })
-
-  MiniTest.expect.equality(#calls, 1)
-  MiniTest.expect.equality(calls[1].buf, buf)
-  MiniTest.expect.equality(calls[1].opts.pos, { end_lnum, 0 })
-  MiniTest.expect.equality(calls[1].opts.inline, true)
-  MiniTest.expect.equality(calls[1].opts.max_width, 80)
-  MiniTest.expect.equality(calls[1].opts.max_height, 40)
-  expect_truthy(ends_with(calls[1].src, ".png"))
-  MiniTest.expect.equality(vim.uv.fs_stat(calls[1].src).size, #vim.base64.decode(data))
-  release_buffer(buf)
-end
-
----@param buf integer
----@param hash string
----@return table?
-local function extmark_below_of(buf, hash)
-  local entry = state.peek(buf).outputs and state.peek(buf).outputs[hash]
-  if not entry or not entry.extmark_id_below then
-    return nil
-  end
-  local ok, ext = pcall(
-    vim.api.nvim_buf_get_extmark_by_id,
-    buf,
-    output.ns,
-    entry.extmark_id_below,
-    { details = true }
-  )
-  if not ok then
-    return nil
-  end
-  return {
-    row = ext[1] + 1,
-    virt_lines = ext[3].virt_lines,
-    virt_lines_above = ext[3].virt_lines_above,
-  }
-end
-
-T["images"]["a placed image drops its placeholder and the box closes below it"] = function()
-  stub_snacks()
-  local buf = make_buffer({ "# %% a", "plt.plot()", "", "# %% b", "print(1)" })
-  local hash = cell_hash(buf)
-  local end_lnum = cell.all(buf)[1].end_lnum
-
-  output.push(buf, hash, { kind = "display_data", mime = { ["image/png"] = "iVBORw0KGgo=" } })
-
-  local t = texts(extmark_of(buf, hash).virt_lines)
-  MiniTest.expect.equality(#t, 1)
-  expect_truthy(starts_with(t[1], "┌─ "))
-  local below = extmark_below_of(buf, hash)
-  expect_truthy(below ~= nil)
-  MiniTest.expect.equality(below.row, end_lnum + 1)
-  MiniTest.expect.equality(below.virt_lines_above, true)
-  local b = texts(below.virt_lines)
-  MiniTest.expect.equality(#b, 1)
-  expect_truthy(starts_with(b[1], "└"))
-  release_buffer(buf)
-end
-
-T["images"]["text after a placed image renders in the bottom piece"] = function()
-  stub_snacks()
-  local buf = make_buffer({ "# %% a", "plt.plot()" })
-  local hash = cell_hash(buf)
-
-  output.push(buf, hash, { kind = "display_data", mime = { ["image/png"] = "iVBORw0KGgo=" } })
-  output.push(buf, hash, { kind = "stream", mime = { ["text/plain"] = "note" } })
-
-  local t = texts(extmark_of(buf, hash).virt_lines)
-  MiniTest.expect.equality(#t, 1)
-  expect_truthy(starts_with(t[1], "┌─ "))
-  local b = texts(extmark_below_of(buf, hash).virt_lines)
-  MiniTest.expect.equality(#b, 2)
-  expect_truthy(starts_with(b[1], "▎ note"))
-  expect_truthy(starts_with(b[2], "└"))
-  release_buffer(buf)
-end
-
-T["images"]["the bottom piece anchors past a concealed next header"] = function()
-  stub_snacks()
-  local buf = make_buffer({ "# %% a", "plt.plot()", "# %% b", "print(1)" })
-  local hash = cell_hash(buf)
-  local chrome_ns = vim.api.nvim_create_namespace("jove_cell_chrome")
-  vim.api.nvim_buf_set_extmark(buf, chrome_ns, 2, 0, { conceal_lines = "" })
-
-  output.push(buf, hash, { kind = "display_data", mime = { ["image/png"] = "iVBORw0KGgo=" } })
-
-  local below = extmark_below_of(buf, hash)
-  MiniTest.expect.equality(below.row, 4)
-  release_buffer(buf)
-end
-
-T["images"]["a blank anchor line indents the image inside the frame"] = function()
-  local calls = stub_snacks()
-  local buf = make_buffer({ "# %% a", "plt.plot()", "", "# %% b" })
-  local hash = cell_hash(buf)
-  local end_lnum = cell.all(buf)[1].end_lnum
-
-  output.push(buf, hash, { kind = "display_data", mime = { ["image/png"] = "iVBORw0KGgo=" } })
-
-  MiniTest.expect.equality(calls[1].opts.pos, { end_lnum, 2 })
-  release_buffer(buf)
-end
-
-T["images"]["an execute_result followed by an identical display_data renders one image"] = function()
-  local calls = stub_snacks()
-  local buf = make_buffer({ "# %% a", "plt.plot()", "fig" })
-  local hash = cell_hash(buf)
-  local mime = { ["image/png"] = "iVBORw0KGgo=", ["text/plain"] = "<Figure size 100x100>" }
-
-  output.push(buf, hash, { kind = "execute_result", execution_count = 6, mime = mime })
-  output.push(buf, hash, { kind = "display_data", mime = mime })
-
-  local entry = state.peek(buf).outputs[hash]
-  MiniTest.expect.equality(#entry.raw, 1)
-  MiniTest.expect.equality(#entry.chunks, 1)
-  MiniTest.expect.equality(#calls, 2)
-  MiniTest.expect.equality(calls[1].src, calls[2].src)
-  release_buffer(buf)
-end
-
-T["images"]["different image payloads still render separately"] = function()
-  local calls = stub_snacks()
-  local buf = make_buffer({ "# %% a", "plt.plot()", "fig" })
-  local hash = cell_hash(buf)
-
-  output.push(buf, hash, { kind = "execute_result", mime = { ["image/png"] = "AAAA" } })
-  output.push(buf, hash, { kind = "display_data", mime = { ["image/png"] = "BBBB" } })
-
-  local entry = state.peek(buf).outputs[hash]
-  MiniTest.expect.equality(#entry.raw, 2)
-  MiniTest.expect.equality(#calls, 3)
-  expect_truthy(calls[2].src ~= calls[3].src)
-  release_buffer(buf)
-end
-
-T["images"]["re-render closes the previous placement instead of stacking grids"] = function()
-  local calls, closed = stub_snacks()
-  local buf = make_buffer({ "# %% a", "plt.plot()" })
-  local hash = cell_hash(buf)
-
-  output.push(buf, hash, { kind = "display_data", mime = { ["image/png"] = "iVBORw0KGgo=" } })
-  output.push(buf, hash, { kind = "stream", mime = { ["text/plain"] = "note" } })
-
-  MiniTest.expect.equality(#calls, 2)
-  MiniTest.expect.equality(#closed, 1)
-  release_buffer(buf)
-end
-
-T["images"]["passes the configured size caps to snacks.image.placement"] = function()
-  local calls = stub_snacks()
-  jove.config.output.image_max_width = 120
-  jove.config.output.image_max_height = 10
-  local buf = make_buffer({ "# %% a", "plt.plot()" })
-  local hash = cell_hash(buf)
-
-  output.push(buf, hash, { kind = "display_data", mime = { ["image/png"] = "iVBORw0KGgo=" } })
-
-  MiniTest.expect.equality(#calls, 1)
-  MiniTest.expect.equality(calls[1].opts.max_width, 120)
-  MiniTest.expect.equality(calls[1].opts.max_height, 10)
-  release_buffer(buf)
-end
-
-T["images"]["omits the size caps from placement opts when unset"] = function()
-  local calls = stub_snacks()
-  jove.config.output.image_max_width = nil
-  jove.config.output.image_max_height = nil
-  local buf = make_buffer({ "# %% a", "plt.plot()" })
-  local hash = cell_hash(buf)
-
-  output.push(buf, hash, { kind = "display_data", mime = { ["image/png"] = "iVBORw0KGgo=" } })
-
-  MiniTest.expect.equality(#calls, 1)
-  MiniTest.expect.equality(calls[1].opts.max_width, nil)
-  MiniTest.expect.equality(calls[1].opts.max_height, nil)
-  release_buffer(buf)
-end
-
-T["images"]["keeps the placeholder when the terminal lacks the kitty protocol"] = function()
-  stub_snacks(false)
-  local buf = make_buffer({ "# %% a", "plt.plot()" })
-  local hash = cell_hash(buf)
-
-  output.push(buf, hash, { kind = "display_data", mime = { ["image/png"] = "iVBORw0KGgo=" } })
-
-  local t = texts(extmark_of(buf, hash).virt_lines)
-  expect_truthy(t[2]:find("[image:", 1, true) ~= nil)
-  release_buffer(buf)
-end
-
-T["images"]["a bundled text/plain repr disappears when the image is placed"] = function()
-  stub_snacks()
-  local buf = make_buffer({ "# %% a", "plt.plot()" })
-  local hash = cell_hash(buf)
-
-  output.push(buf, hash, {
-    kind = "display_data",
-    mime = { ["image/png"] = "iVBORw0KGgo=", ["text/plain"] = "<Figure size 100x100>" },
-  })
-
-  local t = texts(extmark_of(buf, hash).virt_lines)
-  MiniTest.expect.equality(#t, 1)
-  expect_truthy(starts_with(t[1], "┌─ "))
-  local b = texts(extmark_below_of(buf, hash).virt_lines)
-  MiniTest.expect.equality(#b, 1)
-  expect_truthy(starts_with(b[1], "└"))
-  release_buffer(buf)
-end
-
-T["images"]["a failed placement shows the bundled text/plain repr instead"] = function()
-  stub_snacks(false)
-  local buf = make_buffer({ "# %% a", "plt.plot()" })
-  local hash = cell_hash(buf)
-
-  output.push(buf, hash, {
-    kind = "display_data",
-    mime = { ["image/png"] = "iVBORw0KGgo=", ["text/plain"] = "<Figure size 100x100>" },
-  })
-
-  local t = texts(extmark_of(buf, hash).virt_lines)
-  MiniTest.expect.equality(#t, 3)
-  expect_truthy(t[2]:find("<Figure size 100x100>", 1, true) ~= nil)
-  expect_truthy(t[2]:find("[image:", 1, true) == nil)
   release_buffer(buf)
 end
 
@@ -792,7 +526,6 @@ T["import"]["bulk-attaches outputs by hash and renders them"] = function()
 end
 
 T["import"]["re-importing a cell replaces its outputs instead of stacking duplicates"] = function()
-  local calls, closed = stub_snacks()
   local buf = make_buffer({ "# %% a", "plt.plot()" })
   local hash = cell_hash(buf)
   local event = { kind = "display_data", mime = { ["image/png"] = "iVBORw0KGgo=" } }
@@ -803,8 +536,6 @@ T["import"]["re-importing a cell replaces its outputs instead of stacking duplic
   local entry = state.peek(buf).outputs[hash]
   MiniTest.expect.equality(#entry.raw, 1)
   MiniTest.expect.equality(#entry.chunks, 1)
-  MiniTest.expect.equality(#calls, 2)
-  MiniTest.expect.equality(#closed, 1)
   release_buffer(buf)
 end
 
@@ -824,7 +555,6 @@ T["import"]["re-importing text invalidates parsed output and ANSI state"] = func
 end
 
 T["import"]["a kernel-duplicated image output is imported once"] = function()
-  local calls = stub_snacks()
   local buf = make_buffer({ "# %% a", "plt.plot()", "fig" })
   local hash = cell_hash(buf)
   local mime = { ["image/png"] = "iVBORw0KGgo=" }
@@ -839,7 +569,6 @@ T["import"]["a kernel-duplicated image output is imported once"] = function()
   local entry = state.peek(buf).outputs[hash]
   MiniTest.expect.equality(#entry.raw, 1)
   MiniTest.expect.equality(#entry.chunks, 1)
-  MiniTest.expect.equality(#calls, 1)
   release_buffer(buf)
 end
 

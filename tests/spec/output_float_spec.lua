@@ -17,9 +17,6 @@ local T = MiniTest.new_set({
       jove.config.output.inside_border = false
       jove.config.output.hl = nil
     end,
-    post_case = function()
-      package.loaded["snacks.image"] = nil
-    end,
   },
 })
 

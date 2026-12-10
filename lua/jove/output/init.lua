@@ -20,7 +20,6 @@ local RENDER_PRIORITY = 200
 ---@field raw table[]                 raw output events (kept for persist)
 ---@field hidden boolean
 ---@field extmark_id integer?
----@field extmark_id_below integer?
 ---@field bytes integer               approximate payload size, for output.max_bytes
 ---@field truncated boolean           payload cap reached; further output is dropped
 ---@field render_pending boolean?     a deferred render_cell is scheduled
@@ -62,7 +61,6 @@ local function get_entry(st, cell_hash)
       raw = {},
       hidden = false,
       extmark_id = nil,
-      extmark_id_below = nil,
       bytes = 0,
       truncated = false,
     }
@@ -149,30 +147,23 @@ end
 ---@param buf integer
 ---@param row integer  0-indexed
 ---@return integer
-local function next_unconcealed_row(buf, row)
+local function chrome_rows_below(buf, row)
   local chrome_ns = vim.api.nvim_create_namespace("jove_cell_chrome")
-  local line_count = vim.api.nvim_buf_line_count(buf)
-  while row < line_count do
-    local marks = vim.api.nvim_buf_get_extmarks(
-      buf,
-      chrome_ns,
-      { row, 0 },
-      { row, -1 },
-      { details = true }
-    )
-    local concealed = false
-    for _, m in ipairs(marks) do
-      if m[4] and m[4].conceal_lines then
-        concealed = true
-        break
-      end
+  local marks = vim.api.nvim_buf_get_extmarks(
+    buf,
+    chrome_ns,
+    { row, 0 },
+    { row, -1 },
+    { details = true }
+  )
+  local count = 0
+  for _, mark in ipairs(marks) do
+    local details = mark[4]
+    if details and details.virt_lines and not details.virt_lines_above then
+      count = count + #details.virt_lines
     end
-    if not concealed then
-      return row
-    end
-    row = row + 1
   end
-  return row
+  return count
 end
 
 ---@param buf integer
@@ -200,10 +191,6 @@ local function clear_render(buf, cell_hash, entry)
     pcall(vim.api.nvim_buf_del_extmark, buf, M.ns, entry.extmark_id)
     entry.extmark_id = nil
   end
-  if entry.extmark_id_below then
-    pcall(vim.api.nvim_buf_del_extmark, buf, M.ns, entry.extmark_id_below)
-    entry.extmark_id_below = nil
-  end
 end
 
 ---@param lines table[]
@@ -226,12 +213,11 @@ end
 ---@param max integer
 ---@param header_offset integer
 ---@param out_cfg table
----@return integer? split_at
----@return table<integer, boolean> drop
+---@return table<integer, table> drop
 local function place_images(buf, c, cell_hash, images, max, header_offset, out_cfg)
   local drop = {}
   if #images == 0 then
-    return nil, drop
+    return drop
   end
   local visible = {}
   for _, e in ipairs(images) do
@@ -244,54 +230,34 @@ local function place_images(buf, c, cell_hash, images, max, header_offset, out_c
       }
     end
   end
-  local split_at
-  if #visible > 0 then
-    local ok, placed_idx = pcall(image.render, buf, cell_hash, visible)
-    if ok and placed_idx then
-      for _, e in ipairs(visible) do
-        if placed_idx[e.index] then
-          drop[e.index] = true
-          split_at = math.min(split_at or e.index, e.index)
-        end
-      end
-    end
+  if #visible == 0 then
+    return drop
   end
-  return split_at, drop
+  return image.render(buf, cell_hash, visible)
 end
 
--- Inline images drawn by snacks.image occupy real buffer rows, so they
--- cannot sit inside one virt_lines block. Lines before the first placed
--- image stay in the normal under-cell extmark. The rest move to a second
--- extmark anchored below the placed images.
----@param decorated table[]
----@param split_at integer?
----@param drop table<integer, boolean>
----@return table[] top
----@return table[]? bottom
-local function split_around_images(decorated, split_at, drop)
-  if not split_at then
-    return decorated, nil
+-- Replace successful image placeholders in the same virtual-line block.
+local function layout_images(decorated, drop, anchor_lnum, anchor_offset)
+  if not next(drop) then
+    return decorated
   end
-  local top, bottom = {}, {}
+  local lines = {}
   for i, line in ipairs(decorated) do
-    if not drop[i] then
-      if i < split_at then
-        top[#top + 1] = line
-      else
-        bottom[#bottom + 1] = line
+    local handle = drop[i]
+    if handle then
+      image.layout_virtual(handle, anchor_lnum, #lines + 1, anchor_offset)
+      for _ = 1, handle.height do
+        lines[#lines + 1] = { { "" } }
       end
+    else
+      lines[#lines + 1] = line
     end
   end
-  return top, bottom
+  return lines
 end
 
----@param buf integer
----@param c jove.Cell
----@param entry jove.OutputEntry
----@param top table[]
----@param bottom table[]?
 ---@param out_cfg table
-local function place_extmarks(buf, c, entry, top, bottom, out_cfg)
+local function place_extmarks(buf, c, entry, top, out_cfg)
   if #top > 0 then
     entry.extmark_id = vim.api.nvim_buf_set_extmark(buf, M.ns, c.end_lnum - 1, 0, {
       virt_lines = top,
@@ -299,15 +265,6 @@ local function place_extmarks(buf, c, entry, top, bottom, out_cfg)
       right_gravity = not out_cfg.inside_border,
       priority = (not out_cfg.inside_border) and RENDER_PRIORITY or nil,
     })
-  end
-  if bottom and #bottom > 0 then
-    entry.extmark_id_below =
-      vim.api.nvim_buf_set_extmark(buf, M.ns, next_unconcealed_row(buf, c.end_lnum), 0, {
-        virt_lines = bottom,
-        virt_lines_above = true,
-        right_gravity = false,
-        priority = (not out_cfg.inside_border) and RENDER_PRIORITY or nil,
-      })
   end
 end
 
@@ -339,9 +296,10 @@ local function render_cell_untimed(buf, cell_hash)
   })
   local header_offset = (#shown > 0 and out_cfg.header ~= false) and 1 or 0
 
-  local split_at, drop = place_images(buf, c, cell_hash, images, max, header_offset, out_cfg)
-  local top, bottom = split_around_images(decorated, split_at, drop)
-  place_extmarks(buf, c, entry, top, bottom, out_cfg)
+  local drop = place_images(buf, c, cell_hash, images, max, header_offset, out_cfg)
+  local anchor_offset = out_cfg.inside_border and 0 or chrome_rows_below(buf, c.end_lnum - 1)
+  local top = layout_images(decorated, drop, c.end_lnum, anchor_offset)
+  place_extmarks(buf, c, entry, top, out_cfg)
 end
 
 ---@param buf integer
