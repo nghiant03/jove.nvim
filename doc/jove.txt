@@ -1,5 +1,5 @@
 *jove.txt*                       Native .ipynb editing for Neovim via jupytext
-                              For NVIM v0.8.0    Last change: 2026 November 19
+                              For NVIM v0.8.0    Last change: 2026 December 10
 
 ==============================================================================
 Table of Contents                                     *jove-table-of-contents*
@@ -11,6 +11,7 @@ Table of Contents                                     *jove-table-of-contents*
   - Configuration                               |jove-jove.nvim-configuration|
   - Languages and LSP                       |jove-jove.nvim-languages-and-lsp|
   - Usage                                               |jove-jove.nvim-usage|
+  - Contributing                                 |jove-jove.nvim-contributing|
   - Acknowledgements                         |jove-jove.nvim-acknowledgements|
 
 ==============================================================================
@@ -20,24 +21,18 @@ Table of Contents                                     *jove-table-of-contents*
   **Jupyter notebooks, edited natively in Neovim.** _Jove — /dʒoʊv/, as in
   Jupiter._
 
-  [!warning] This plugin is in the experimental phase and have frequent breaking
-  changes. Version pinning or reading of release notes before update is highly
-  recommended.
+  [!warning] Jove is experimental and breaking changes are frequent. Pin a
+  version or read the release notes before updating.
 
 FEATURES                                             *jove-jove.nvim-features*
 
-- **Native buffers**: Jupyter Notebooks open as ordinary buffers with LSP,
-    Tree-sitter and git tooling attach like any other file.
-- **Built-in kernel client**: a first-party Python bridge starts and
-    supervises kernel.
-- **Inline outputs**: text, tables, tracebacks and images render in each
-    cell, with displayed state of each cell.
-- **Interactive component**: output which contains interactive components
-    can be render using `terminal-browser`
-- **Cell ergonomics**: `ic`/`ac` cell text-objects, `[c`/`]c` cell motions,
-    cell borders, per-cell execution counts and elapsed time.
-- **Tooling**: a sidebar combining the variable inspector, notebook table
-    of contents, and kernel info.
+- Open notebooks as ordinary Neovim buffers and use LSP, Tree-sitter, and Git tools.
+- Run cells with a Jupyter kernel managed by Jove’s Python bridge.
+- See each cell’s execution state, count, and elapsed time alongside its text,
+    tables, tracebacks, and images.
+- Open interactive output in a webview.
+- Use cell borders, text objects, and motions to select and navigate cells.
+- Inspect variables, browse the table of contents, and check kernel info in the sidebar.
 
 
 REQUIREMENTS                                     *jove-jove.nvim-requirements*
@@ -45,7 +40,7 @@ REQUIREMENTS                                     *jove-jove.nvim-requirements*
 - Neovim ≥ 0.11.
 - `jupytext` <https://github.com/mwouts/jupytext>
 - A Python interpreter with `jupyter_client` and `ipykernel` installed.
-- `snacks.nvim` <https://github.com/folke/snacks.nvim> (optional): Image rendering.
+- Neovim ≥ 0.13 and a terminal with Kitty graphics support (optional): Native PNG image rendering via `vim.ui.img`.
 - `terminal-browser` <https://github.com/zenbu-labs/terminal-browser> (optional): Interactive web element rendering.
 
 Run `:checkhealth jove` to verify the requirements
@@ -89,8 +84,7 @@ Add this to your `init.lua`:
 
 PYTHON ENVIRONMENT ~
 
-The kernel needs a Python interpreter that can `import jupyter_client` and
-`ipykernel`. Jove picks one automatically, in this order:
+Jove looks for the bridge’s Python interpreter in this order:
 
 1. `$CONDA_PREFIX/bin/python` (active conda env)
 2. `$VIRTUAL_ENV/bin/python` (active virtualenv)
@@ -130,7 +124,7 @@ Full option list with defaults:
       },
       output = {
         max_lines = 50,             -- inline output truncation limit
-        images = true,              -- render images via snacks.image when available
+        images = true,              -- render PNGs when native image support is available
         image_max_width = 80,       -- cap rendered image width in terminal cells
         image_max_height = 40,      -- cap rendered image height in terminal cells
         header = true,              -- draw the Output top frame
@@ -165,6 +159,20 @@ Full option list with defaults:
       },
     })
 <
+
+
+IMAGE BACKEND MIGRATION ~
+
+Jove renders PNG outputs with Neovim’s built-in `vim.ui.img` on Neovim 0.13+
+when the terminal supports Kitty graphics. On older Neovim versions, in
+unsupported terminals, or for JPEG outputs, Jove displays the bundled text
+representation or a placeholder instead. Set `output.images = false` to turn
+off image rendering.
+
+Remove `output.image_backend` from your configuration. The legacy `"snacks"`
+setting is deprecated and no longer enables a separate renderer. Jove does not
+use snacks.nvim for images, so you can remove that dependency if you installed
+it only for Jove.
 
 
 WINDOW LAYOUT ~
@@ -248,6 +256,9 @@ to start the servers for you:
 
 USAGE                                                   *jove-jove.nvim-usage*
 
+Open the notebook tour <assets/Example.ipynb> in Neovim to try running cells,
+viewing inline output, and interrupting a running cell.
+
 
 COMMANDS ~
 
@@ -323,8 +334,8 @@ On jove buffers:
     on, no extra plugin needed.
 - `[c` / `]c` cell motions (normal mode): on by default, disable with
     `cell_motions = false`.
-- Bind the buffer-local `<Plug>` mappings to your custom keys: The minimal
-    set for the core edit-run loop:
+
+To run cells with your own keys, bind the buffer-local `<Plug>` mappings:
 
 >lua
     vim.keymap.set("n", "<leader>x", "<Plug>(JoveRunCell)", { desc = "Run cell" })
@@ -367,6 +378,13 @@ Available `<Plug>` mappings:
                                       executing cell
   -----------------------------------------------------------------------
 
+CONTRIBUTING                                     *jove-jove.nvim-contributing*
+
+For development setup, tests, and bug reports, see the contributor guide
+<CONTRIBUTING.md>. The architecture guide <ARCHITECTURE.md> explains how the
+Lua plugin and Python bridge run cells and display output.
+
+
 ACKNOWLEDGEMENTS                             *jove-jove.nvim-acknowledgements*
 
 - jupytext <https://github.com/mwouts/jupytext>: a tool for converting
@@ -377,8 +395,6 @@ ACKNOWLEDGEMENTS                             *jove-jove.nvim-acknowledgements*
     that syncs a buffer to a Jupyter notebook in the browser.
 - jupytext.vim <https://github.com/goerz/jupytext.vim>: a Vim plugin for
     editing Jupyter notebooks as scripts via jupytext.
-- snacks.nvim <https://github.com/folke/snacks.nvim>: a collection of Neovim
-    QoL plugins, including image rendering.
 - terminal-browser <https://github.com/zenbu-labs/terminal-browser>: a tool
     for viewing web content from the terminal.
 
