@@ -12,7 +12,9 @@ revision, and the output of `:checkhealth jove`.
 
 ## Development setup
 
-Run the commands below from the repository root.
+Run these commands from the repository root. The [README](README.md) covers
+installation and usage; the [architecture guide](ARCHITECTURE.md) maps modules
+to the notebook and kernel operations they handle.
 
 ```sh
 uv sync --project python --locked --extra dev --python 3.12
@@ -35,7 +37,9 @@ bash scripts/test.sh unit
 bash scripts/test.sh component
 ```
 
-The runner selects whole files using `JOVE_TEST_TIER` through `scripts/minimal_init.lua`:
+The runner exits with status 2 if `.testdeps/mini.test` is missing.
+[`scripts/minimal_init.lua`](scripts/minimal_init.lua) assigns whole spec files
+to tiers:
 
 | Tier | Scope |
 | --- | --- |
@@ -79,15 +83,26 @@ Run a single component spec without the Python environment, or wrap Neovim in
 nvim --headless -u scripts/minimal_init.lua -c 'lua MiniTest.run_file("tests/spec/cell_spec.lua")'
 ```
 
+## Lint and formatting
+
+```sh
+uv run --project python --locked --extra dev ruff check python
+uv run --project python --locked --extra dev ruff format --check python
+stylua .
+selene .
+```
+
 ## Making changes
 
 - Keep pull requests focused and add regression tests for bug fixes.
 - Use the existing mini.test patterns in `tests/spec/` and pytest tests under
   `python/`.
 - When adding configuration, update the defaults, `KNOWN_KEYS`, and
-  `jove.Config` annotations in `lua/jove/init.lua`, plus the README table.
-- Add actions through `<Plug>(Jove...)` mappings with descriptions, update the
-  README mapping table, and add a `:Jove` subcommand where appropriate.
+  `jove.Config` annotations in `lua/jove/init.lua`, plus the [README configuration table](README.md#configuration).
+- Add actions through `<Plug>(Jove...)` mappings in `lua/jove/keymaps.lua` with a
+  which-key `desc`. Update the [mapping table](README.md#keymaps-and-motions)
+  and add a `:Jove` subcommand in `commands.lua` where appropriate. Keep
+  mappings `<Plug>`-only; the setup-time `keymap` option is deprecated.
 
 ## Pull requests
 

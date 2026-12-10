@@ -19,8 +19,8 @@
 <!-- panvimdoc-ignore-end -->
 
 > [!warning]
-> This plugin is in the experimental phase and have frequent breaking changes.
-> Version pinning or reading of release notes before update is highly recommended.
+> Jove is experimental and breaking changes are frequent. Pin a version or read
+> the release notes before updating.
 
 ## Features
 
@@ -32,18 +32,13 @@
 
 <!--panvimdoc-ignore-end-->
 
-- **Native buffers**: Jupyter Notebooks open as ordinary buffers with LSP, 
-  Tree-sitter and git tooling attach like any other file.
-- **Built-in kernel client**: a first-party Python bridge starts and
-  supervises kernel.
-- **Inline outputs**: text, tables, tracebacks and images render in each 
-  cell, with displayed state of each cell.
-- **Interactive component**: output which contains interactive components 
-  can be render using `terminal-browser`
-- **Cell ergonomics**: `ic`/`ac` cell text-objects, `[c`/`]c` cell motions,
-  cell borders, per-cell execution counts and elapsed time.
-- **Tooling**: a sidebar combining the variable inspector, notebook table 
-  of contents, and kernel info.
+- Open notebooks as ordinary Neovim buffers and use LSP, Tree-sitter, and Git tools.
+- Run cells with a Jupyter kernel managed by Jove's Python bridge.
+- See each cell's execution state, count, and elapsed time alongside its text,
+  tables, tracebacks, and images.
+- Open interactive output in a [webview](#webview-interaction).
+- Use cell borders, text objects, and motions to select and navigate cells.
+- Inspect variables, browse the table of contents, and check kernel info in the sidebar.
 
 ## Requirements
 
@@ -99,8 +94,7 @@ require("jove").setup({
 
 ### Python environment
 
-The kernel needs a Python interpreter that can `import jupyter_client` and
-`ipykernel`. Jove picks one automatically, in this order:
+Jove looks for the bridge's Python interpreter in this order:
 
 1. `$CONDA_PREFIX/bin/python` (active conda env)
 2. `$VIRTUAL_ENV/bin/python` (active virtualenv)
@@ -169,6 +163,12 @@ require("jove").setup({
     enabled = true, 
     cmd = "terminal-browser",   -- terminal-browser binary
     renderer = "auto",          -- "auto", "terminal", or "browser"
+    width = 0.5,                -- webview width in float/vsplit mode, as a fraction of the editor
+    height = 0.5,               -- webview height in float/hsplit mode, as a fraction of the editor
+  },
+})
+```
+
 ### Image backend migration
 
 Jove renders PNG outputs with Neovim’s built-in `vim.ui.img` on Neovim 0.13+
@@ -181,12 +181,6 @@ Remove `output.image_backend` from your configuration. The legacy `"snacks"`
 setting is deprecated and no longer enables a separate renderer. Jove does not
 use snacks.nvim for images, so you can remove that dependency if you installed
 it only for Jove.
-
-    width = 0.5,                -- webview width in float/vsplit mode, as a fraction of the editor
-    height = 0.5,               -- webview height in float/hsplit mode, as a fraction of the editor
-  },
-})
-```
 
 ### Window layout
 
@@ -263,6 +257,9 @@ opts = {
 
 ## Usage
 
+Open the [notebook tour](assets/Example.ipynb) in Neovim to try running cells,
+viewing inline output, and interrupting a running cell.
+
 ### Commands
 
 
@@ -299,8 +296,8 @@ On jove buffers:
   on, no extra plugin needed.
 - `[c` / `]c` cell motions (normal mode): on by default, disable with
   `cell_motions = false`. 
-- Bind the buffer-local `<Plug>` mappings to your custom keys: The minimal
-  set for the core edit-run loop:
+
+To run cells with your own keys, bind the buffer-local `<Plug>` mappings:
 
 ```lua
 vim.keymap.set("n", "<leader>x", "<Plug>(JoveRunCell)", { desc = "Run cell" })
@@ -325,6 +322,11 @@ Available `<Plug>` mappings:
 | `<Plug>(JoveNewCell)` | Insert a new cell below the current one |
 | `<Plug>(JoveGotoRunningCell)` | Jump to the currently executing cell |
 | `<Plug>(JoveToggleFollowRunning)` | Toggle following the currently executing cell |
+
+## Contributing
+
+For development setup, tests, and bug reports, see the [contributor guide](CONTRIBUTING.md).
+The [architecture guide](ARCHITECTURE.md) explains how the Lua plugin and Python bridge run cells and display output.
 
 ## Acknowledgements
 

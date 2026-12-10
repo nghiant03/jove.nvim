@@ -1,12 +1,5 @@
 # jove.nvim Architecture
 
-This document describes the architecture of jove.nvim, a Neovim plugin (Lua) that
-edits Jupyter `.ipynb` notebooks as native buffers, plus a Python sidecar that
-owns one Jupyter kernel per notebook, based on the repository's module layout
-and the conventions documented in AGENTS.md.
-
-At a high level there are two cooperating processes:
-
 - **The Neovim plugin (Lua, `lua/jove/`)** — owns buffer editing, cell
   bookkeeping, configuration, execution orchestration, and output rendering.
 - **The Python sidecar (`python/jove_bridge/`)** — a stdio JSON-lines server
@@ -68,16 +61,13 @@ Neovim (Lua plugin)  --JSON lines over stdio-->  python -m jove_bridge  --ZMQ-->
   (Kitty graphics protocol relay), `impl.lua` (test seam).
 - `lua/jove/ui/` — `sidebar.lua` (single tabbed pane: variables, kernel info,
   TOC; number keys switch tabs), `panel.lua`, `win.lua`, `chrome.lua`,
-  `vars.lua`, `image.lua` (optional `snacks.image` support).
+  `vars.lua`, `image.lua` (PNG rendering via `vim.ui.img` only), and `image/native.lua` (native sizing, row reservation, and
+  screen-position lifecycle).
 - `lua/jove/toc.lua` — table-of-contents support for the sidebar.
 - `lua/jove/lsp.lua` — opt-in LSP auto-attach; only starts servers with an
   existing `vim.lsp.config` entry.
 
 ### 5. Python sidecar (`python/jove_bridge/`)
-
-The knowledge graph's cluster analysis resolves this area most precisely (36
-symbols, 77% cohesion, split across four sub-clusters covering the envelope
-loop, session dispatch, and kernel control):
 
 - `__main__.py` — the envelope loop: reads JSON-lines requests on stdin,
   dispatches to the session, and writes replies through a bounded writer
@@ -94,104 +84,27 @@ loop, session dispatch, and kernel control):
   `KernelError(code, msg)`; `_kill_quiet` is the last-resort process
   reaper used by every shutdown path.
 
-### 6. Tests
+## Notebook and kernel operations
 
-- `tests/spec/*.lua` — mini.test specs (headless Neovim, real `jupytext`;
-  cross-process specs inject fakes at `bridge_mod._impl`).
-- `python/tests/*.py` — pytest suite for the sidecar against a registered
-  `python3` kernelspec.
+- **Read:** `BufReadCmd` starts async conversion with jupytext. The buffer
+  handler removes the front matter, indexes cells, and imports saved outputs.
+- **Write:** `BufWriteCmd` restores the front matter and starts conversion.
+  After conversion, the handler exports live outputs by content hash if
+  `auto_export_outputs` is enabled and no newer write is pending.
+- **Start a kernel:** `_handle_line` passes the request to `BridgeSession.dispatch`.
+  `KernelController.start` checks for the requested kernelspec. The session
+  probes readiness before replying. Failed starts and shutdown on signal or
+  stdin EOF share the same cleanup path, with `_kill_quiet` as a last resort.
+- **Execute a cell:** `execute.lua` sends the request through the buffer's
+  bridge. The session submits it on the shell channel through `_submit_shell`
+  and `require_client`, as it does for inspect, completion, and variables.
+  Output arrives on iopub; the Lua client routes it by run key to inline
+  virtual lines or the webview.
+- **Handle kernel death:** the poll worker checks liveness. `_fail_pending`
+  fails outstanding requests once; `_emit_error_output` sends an error the
+  Lua client can display.
 
-## Key Execution Flows (from the knowledge graph)
-
-The graph's flow synthesis captured the sidecar's lifecycle most completely;
-the five most significant traces follow.
-
-### 1. Request handling -> kernel start -> kernelspec discovery (6 steps)
-
-Every line arriving on stdin follows this spine. Kernelspec discovery is the
-first thing a kernel start touches, and its failure is the most common startup
-error path.
-
-```
-_handle_line  (python/jove_bridge/__main__.py)
-dispatch      (python/jove_bridge/session.py)
-start_kernel  (python/jove_bridge/session.py)
-start         (python/jove_bridge/kernel.py)
-require_kernelspec (python/jove_bridge/kernel.py)
-list_kernelspecs   (python/jove_bridge/kernel.py)
-```
-
-### 2. Request handling -> kernel start -> failure containment (6 steps)
-
-The twin of the flow above: when `start` fails, the same dispatch path
-guarantees the half-started process is reaped so the bridge never leaks
-kernels.
-
-```
-_handle_line  (python/jove_bridge/__main__.py)
-dispatch      (python/jove_bridge/session.py)
-start_kernel  (python/jove_bridge/session.py)
-start         (python/jove_bridge/kernel.py)
-shutdown      (python/jove_bridge/kernel.py)
-_kill_quiet   (python/jove_bridge/kernel.py)
-```
-
-### 3. Request handling -> kernel readiness probe (4 steps)
-
-After launching, `start_kernel` polls the kernel via `_probe_ready` before
-reporting the kernel as ready to the Lua client.
-
-```
-_handle_line  (python/jove_bridge/__main__.py)
-dispatch      (python/jove_bridge/session.py)
-start_kernel  (python/jove_bridge/session.py)
-_probe_ready  (python/jove_bridge/session.py)
-```
-
-### 4. Code execution -> shell-channel submission (3 steps)
-
-The core execution request path. `execute`, `inspect`, `complete`, and
-`variables` all share this shape: session method -> `_submit_shell` ->
-`require_client` (which raises `KernelError` if the kernel died).
-
-```
-execute        (python/jove_bridge/session.py)
-_submit_shell  (python/jove_bridge/session.py)
-require_client (python/jove_bridge/kernel.py)
-```
-
-### 5. Background polling -> dead-kernel failure propagation (3 steps)
-
-The poll worker's liveness check. When the kernel dies mid-run,
-`_fail_pending` fails every queued request exactly once (no double
-responses), and `_emit_error_output` synthesizes an error output the Lua
-client can render.
-
-```
-poll_forever   (python/jove_bridge/session.py)
-_check_alive   (python/jove_bridge/session.py)
-_fail_pending  (python/jove_bridge/session.py)
-```
-
-A related flow worth noting is process shutdown: `main` ->
-`shutdown_kernel` -> `shutdown` -> `_kill_quiet` — the same reaper that the
-failure path uses, invoked on signal or stdin-EOF.
-
-### Lua-side flows (not covered by graph flow synthesis)
-
-The graph's flow traces cover the Python side; the Lua-side pipelines are
-structural (documented from module layout):
-
-- **Notebook read**: `BufReadCmd` -> `buffer.lua` -> `convert.lua` (async
-  jupytext) -> front matter stripped, cells indexed into `state.cells` ->
-  `persist.lua` replays persisted outputs.
-- **Notebook write**: `BufWriteCmd` -> `buffer.lua` reassembles front matter ->
-  `persist.lua` merges live session outputs into the `.ipynb` JSON by content
-  hash -> `convert.lua` writes the file.
-- **Cell execution**: `execute.lua` -> `kernel.lua` -> `bridge.lua` sends the
-  request over stdio -> sidecar flows 1/4 above -> iopub events stream back ->
-  `ansi.lua`/`mime.lua` parse -> `output/init.lua` places extmarks ->
-  `output/render.lua` draws virtual lines (or `webview/` renders rich HTML).
+See [Tests and checks](CONTRIBUTING.md#tests-and-checks) for test tiers and commands.
 
 ## Architecture Diagram
 
@@ -233,15 +146,6 @@ flowchart TB
     main -- "stdout JSON lines" --> exec
 ```
 
-## Diagram Notes and Caveats
-
-- The diagram's Lua-side edges reflect module layout and ownership (from
-  AGENTS.md and the repository structure); call-level traces are shown for the
-  Python sidecar only, because Lua `require`-based wiring is not resolved into
-  symbol-level call edges.
-- The sidecar's internal arrows are the knowledge graph's top-ranked
-  cross-community flows; `poll_forever` runs on a dedicated worker thread,
-  which is why output events can arrive after the execute reply.
-- Every functional area attaches its state to the single per-buffer registry
-  (`state.lua`), cleaned up on `BufWipeout`; the diagram collapses those
-  attachments into one edge to the `state` node for readability.
+The Lua arrows show module ownership rather than individual calls. On the
+Python side, a dedicated poll worker reads output, so events can arrive after
+the execute reply. Neovim drops the buffer's state on `BufWipeout`.
