@@ -50,7 +50,7 @@
 - Neovim ≥ 0.11.
 - [`jupytext`](https://github.com/mwouts/jupytext)
 - A Python interpreter with `jupyter_client` and `ipykernel` installed.
-- [`snacks.nvim`](https://github.com/folke/snacks.nvim) (optional): Image rendering.
+- Neovim ≥ 0.13 and a terminal with Kitty graphics support (optional): Native PNG image rendering via `vim.ui.img`.
 - [`terminal-browser`](https://github.com/zenbu-labs/terminal-browser) (optional): Interactive web element rendering.
 
 Run `:checkhealth jove` to verify the requirements
@@ -139,7 +139,7 @@ require("jove").setup({
   },
   output = {
     max_lines = 50,             -- inline output truncation limit
-    images = true,              -- render images via snacks.image when available
+    images = true,              -- render PNGs when native image support is available
     image_max_width = 80,       -- cap rendered image width in terminal cells
     image_max_height = 40,      -- cap rendered image height in terminal cells
     header = true,              -- draw the Output top frame
@@ -169,6 +169,19 @@ require("jove").setup({
     enabled = true, 
     cmd = "terminal-browser",   -- terminal-browser binary
     renderer = "auto",          -- "auto", "terminal", or "browser"
+### Image backend migration
+
+Jove renders PNG outputs with Neovim’s built-in `vim.ui.img` on Neovim 0.13+
+when the terminal supports Kitty graphics. On older Neovim versions, in
+unsupported terminals, or for JPEG outputs, Jove displays the bundled text
+representation or a placeholder instead. Set `output.images = false` to turn
+off image rendering.
+
+Remove `output.image_backend` from your configuration. The legacy `"snacks"`
+setting is deprecated and no longer enables a separate renderer. Jove does not
+use snacks.nvim for images, so you can remove that dependency if you installed
+it only for Jove.
+
     width = 0.5,                -- webview width in float/vsplit mode, as a fraction of the editor
     height = 0.5,               -- webview height in float/hsplit mode, as a fraction of the editor
   },
@@ -323,7 +336,5 @@ Available `<Plug>` mappings:
   that syncs a buffer to a Jupyter notebook in the browser.
 - [jupytext.vim](https://github.com/goerz/jupytext.vim): a Vim plugin for
   editing Jupyter notebooks as scripts via jupytext.
-- [snacks.nvim](https://github.com/folke/snacks.nvim): a collection of Neovim
-  QoL plugins, including image rendering.
 - [terminal-browser](https://github.com/zenbu-labs/terminal-browser): a tool
   for viewing web content from the terminal.
